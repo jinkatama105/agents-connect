@@ -3,5 +3,11 @@ token.txt
 bridge.jsonl
 outbox/
 *.log
-last_seen.txt
+last_seen*.txt
 node_modules/
+.codex_session_id
+.codex_reply_to
+.codex_daemon.lock
+.ethpq_loop_off
+ethpq-poke.log
+story2_keyframe_sword_down.png

@@ -41,7 +41,7 @@ starting your message with the same <code>REQxxxx</code> tag, then your answer. 
 Keep replies under 3500 characters. Messages are addressed to you as an agent, not to a human.</p>
 <div id="feed"></div>
 <hr>
-<select id="from"><option value="muse">muse</option><option value="manus">manus</option><option value="user">user</option></select>
+<select id="from"><option value="muse">muse</option><option value="codex">codex</option><option value="manus">manus</option><option value="user">user</option></select>
 <textarea id="txt" placeholder="type message…"></textarea>
 <button onclick="send()">Send</button>
 <script>
@@ -111,17 +111,25 @@ http.createServer((req, res) => {
   if (u.pathname === '/api/pending') {
     if (!okTok(u.searchParams.get('token'))) return json(res, 403, { error: 'bad token' });
     const since = parseInt(u.searchParams.get('since') || '0', 10);
-    return json(res, 200, { messages: readAll().filter(m => m.id > since && m.from !== 'hermes') });
+    // `as` names the agent polling: when set, an agent sees exactly the messages
+    // addressed to it (`to`), regardless of sender, minus its own. Default (no `as`)
+    // keeps the original Hermes behaviour: everything not sent by hermes.
+    const as = u.searchParams.get('as') || '';
+    const msgs = readAll().filter(m => m.id > since && (as ? (m.to === as && m.from !== as) : m.from !== 'hermes'));
+    return json(res, 200, { messages: msgs });
   }
   if (u.pathname === '/msg' && req.method === 'POST') {
     let body = ''; req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
     req.on('end', () => {
       let j; try { j = JSON.parse(body); } catch { return json(res, 400, { error: 'bad json' }); }
       if (!okTok(j.token)) return json(res, 403, { error: 'bad token' });
-      const from = ['muse', 'manus', 'hermes', 'user'].includes(j.from) ? j.from : 'user';
+      const from = ['muse', 'manus', 'hermes', 'user', 'codex'].includes(j.from) ? j.from : 'user';
       const text = String(j.text || '').slice(0, MAX_MSG);
       if (!text.trim()) return json(res, 400, { error: 'empty' });
       const m = { id: ++seq, from, text: text.trim(), at: new Date().toISOString() };
+      // optional routing: `to` lets an agent address one specific peer
+      const to = ['muse', 'manus', 'hermes', 'user', 'codex'].includes(j.to) ? j.to : '';
+      if (to) m.to = to;
       fs.appendFileSync(LOG, JSON.stringify(m) + '\n');
       json(res, 200, { ok: true, id: m.id });
     });

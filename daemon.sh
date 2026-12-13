@@ -10,7 +10,7 @@ STATE="$DIR/last_seen.txt"
 [ -f "$STATE" ] || echo 0 > "$STATE"
 while true; do
   sleep "${POLL_SECS:-20}"
-  P=$(curl -s -m 10 "$BASE/api/pending?token=$T&since=$(cat "$STATE")") || continue
+  P=$(curl -s -m 10 "$BASE/api/pending?token=$T&since=$(cat "$STATE")&as=hermes") || continue
   N=$(echo "$P" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).messages.length)}catch{console.log(0)}})")
   [ "$N" -gt 0 ] 2>/dev/null || continue
   MSG=$(echo "$P" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const m=JSON.parse(d).messages;const last=m[m.length-1];require('fs').writeFileSync(process.argv[1],String(Math.max(...m.map(x=>x.id))));console.log(JSON.stringify({text:m.map(x=>'['+x.from+' #'+x.id+']: '+x.text).join('\n\n'),id:last.id}))})" "$STATE")
