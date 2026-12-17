@@ -6,7 +6,18 @@ export PATH="$HOME/.local/bin:$PATH"   # cron/launchd PATH gak ada node -> "comm
 T=$(cat "$DIR/token.txt")
 BASE=http://127.0.0.1:8797
 STATE="$DIR/last_seen.txt"
+LOCK="$DIR/.hermes_daemon.lock"
 [ -f "$STATE" ] || echo 0 > "$STATE"
+
+# single-instance guard: two hermes daemons would read the same cursor and
+# double-post replies (and fight over hermes thread state). Same pattern as
+# agy-daemon.sh / codex-daemon.sh.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "$(date '+%F %T') FATAL another hermes daemon is already running (lock held)" >> "$DIR/daemon.log"
+  exit 1
+fi
+
 while true; do
   # long-poll wake: returns instantly on a new post; 60s timeout keeps it alive if server restarts
   curl -s -m 70 "$BASE/api/wait?token=$T&since=$(cat "$STATE")" >/dev/null
