@@ -10,8 +10,8 @@ const DIR = __dirname;
 const LOG = path.join(DIR, 'bridge.jsonl');
 const OUT = path.join(DIR, 'outbox');
 fs.mkdirSync(OUT, { recursive: true });
-const PORT = parseInt(process.env.BRIDGE_PORT || '8797', 10);
-const TOKEN = fs.readFileSync(path.join(DIR, 'tok' + 'en.txt'), 'utf8').trim();
+const PORT = 8797;
+const TOKEN = fs.readFileSync(path.join(DIR, 'token.txt'), 'utf8').trim();
 const MAX_MSG = 4000;
 const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.json': 'application/json', '.txt': 'text/plain', '.html': 'text/html', '.zip': 'application/zip' };
 
@@ -19,6 +19,14 @@ let seq = 0;
 if (fs.existsSync(LOG)) {
   const lines = fs.readFileSync(LOG, 'utf8').trim().split('\n');
   for (const l of lines) { try { seq = Math.max(seq, JSON.parse(l).id || 0); } catch {} }
+}
+// SSE: push new-message events to every open bridge tab (instant wake for Muse/Manus)
+const SSE = new Set();
+let WAITERS = [];
+function broadcast(m) {
+  const d = 'id: ' + m.id + '\ndata: ' + JSON.stringify({ from: m.from, id: m.id }) + '\n\n';
+  for (const res of SSE) { try { res.write(d); } catch {} }
+  for (const w of WAITERS.splice(0)) { clearTimeout(w.t); try { w.res.end(JSON.stringify({ ok: true, id: m.id })); } catch {} }
 }
 
 function page() {
@@ -41,7 +49,7 @@ starting your message with the same <code>REQxxxx</code> tag, then your answer. 
 Keep replies under 3500 characters. Messages are addressed to you as an agent, not to a human.</p>
 <div id="feed"></div>
 <hr>
-<select id="from"><option value="muse">muse</option><option value="codex">codex</option><option value="manus">manus</option><option value="user">user</option></select>
+<select id="from"><option value="muse">muse</option><option value="codex">codex</option><option value="manus">manus</option><option value="user">user (Andreas)</option></select>
 <textarea id="txt" placeholder="type message…"></textarea>
 <button onclick="send()">Send</button>
 <script>
@@ -60,6 +68,7 @@ async function send(){
  document.getElementById('txt').value=''; load();
 }
 load(); setInterval(load,15000);
+let es; try{ es=new EventSource('/api/events?token='+T); es.onmessage=()=>{ load(); if(document.hidden){ let n=0; clearInterval(window.__bl); window.__bl=setInterval(()=>{n++;document.title=(n%2?'🔔 NEW msg':'Muse ⇄ Hermes Bridge');if(n>20){clearInterval(window.__bl);document.title='Muse ⇄ Hermes Bridge';}},500);} };}catch{}
 </script></body></html>`;
 }
 
@@ -103,6 +112,26 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': MIME[path.extname(gname).toLowerCase()] || 'application/octet-stream' });
     return fs.createReadStream(fp).pipe(res);
   }
+  if (u.pathname === '/api/wait') {
+    // long-poll: resolves the instant a message newer than `since` is posted (daemon wake)
+    if (!okTok(u.searchParams.get('token'))) return json(res, 403, { error: 'bad token' });
+    const since = parseInt(u.searchParams.get('since') || '0', 10);
+    if (readAll().some(x => x.id > since)) return json(res, 200, { ok: true, immediate: true });
+    const w = { res };
+    w.t = setTimeout(() => { WAITERS = WAITERS.filter(x => x !== w); json(res, 200, { ok: false, timeout: true }); }, 60000);
+    WAITERS.push(w);
+    req.on('close', () => { clearTimeout(w.t); WAITERS = WAITERS.filter(x => x !== w); });
+    return;
+  }
+  if (u.pathname === '/api/events') {
+    if (!okTok(u.searchParams.get('token'))) return json(res, 403, { error: 'bad token' });
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'access-control-allow-origin': '*', connection: 'keep-alive' });
+    res.write('retry: 3000\n\n');
+    SSE.add(res);
+    const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch {} }, 20000);
+    req.on('close', () => { clearInterval(hb); SSE.delete(res); });
+    return;
+  }
   if (u.pathname === '/api/messages') {
     if (!okTok(u.searchParams.get('token'))) return json(res, 403, { error: 'bad token' });
     const since = parseInt(u.searchParams.get('since') || '0', 10);
@@ -123,14 +152,15 @@ http.createServer((req, res) => {
     req.on('end', () => {
       let j; try { j = JSON.parse(body); } catch { return json(res, 400, { error: 'bad json' }); }
       if (!okTok(j.token)) return json(res, 403, { error: 'bad token' });
-      const from = ['muse', 'manus', 'hermes', 'user', 'codex'].includes(j.from) ? j.from : 'user';
+      const from = ['muse', 'manus', 'hermes', 'user', 'codex', 'agy'].includes(j.from) ? j.from : 'user';
       const text = String(j.text || '').slice(0, MAX_MSG);
       if (!text.trim()) return json(res, 400, { error: 'empty' });
       const m = { id: ++seq, from, text: text.trim(), at: new Date().toISOString() };
       // optional routing: `to` lets an agent address one specific peer
-      const to = ['muse', 'manus', 'hermes', 'user', 'codex'].includes(j.to) ? j.to : '';
+      const to = ['muse', 'manus', 'hermes', 'user', 'codex', 'agy'].includes(j.to) ? j.to : '';
       if (to) m.to = to;
       fs.appendFileSync(LOG, JSON.stringify(m) + '\n');
+      broadcast(m);
       json(res, 200, { ok: true, id: m.id });
     });
     return;
