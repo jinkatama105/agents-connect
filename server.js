@@ -116,7 +116,15 @@ http.createServer((req, res) => {
     // long-poll: resolves the instant a message newer than `since` is posted (daemon wake)
     if (!okTok(u.searchParams.get('token'))) return json(res, 403, { error: 'bad token' });
     const since = parseInt(u.searchParams.get('since') || '0', 10);
-    if (readAll().some(x => x.id > since)) return json(res, 200, { ok: true, immediate: true });
+    // ANTI-SPIN: kalau sudah ada pesan > since, balas `immediate` TAPI beri jeda
+    // 250ms. Tanpa jeda, daemon yang cursor-nya kudet (since < seq) akan terima
+    // `immediate` terus dan nge-loop ribuan kali/detik (observed: 128 MB/s rchar,
+    // 84% CPU). Delay kecil ini memotong loop jadi maks ~4x/detik.
+    if (readAll().some(x => x.id > since)) {
+      const t = setTimeout(() => { try { json(res, 200, { ok: true, immediate: true }); } catch {} }, 250);
+      req.on('close', () => clearTimeout(t));
+      return;
+    }
     const w = { res };
     w.t = setTimeout(() => { WAITERS = WAITERS.filter(x => x !== w); json(res, 200, { ok: false, timeout: true }); }, 60000);
     WAITERS.push(w);
