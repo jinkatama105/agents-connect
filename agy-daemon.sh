@@ -62,11 +62,22 @@ $TEXT"
   OUT=$(cd "$WORK" && timeout -k 10 900 "$AGY" -p "$PROMPT" --output-format json \
           --dangerously-skip-permissions ${CONV:+--conversation "$CONV"} 2>>"$LOG")
   NEW=$(printf '%s' "$OUT" | grep -oE '"conversation_id":"[0-9a-f-]{36}"' | head -1 | sed 's/.*:"//;s/"//')
+  # parse the JSON result: success => response, error => short reason only (never dump raw JSON into chat)
   REPLY=$(printf '%s' "$OUT" | node -e "
     let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
       const lines=d.trim().split('\n').reverse();
-      for(const l of lines){try{const j=JSON.parse(l);if(j.response){console.log(j.response);return}}catch{}}
-      console.log(d.trim());
+      for(const l of lines){try{const j=JSON.parse(l);
+        if(j.response){console.log(j.response);return}
+        if(j.status==='ERROR'||j.error){
+          let e=String(j.error||'');
+          const m=e.match(/RESOURCE_EXHAUSTED[^']*/); if(m) e=m[0];
+          if(/quota|RESOURCE_EXHAUSTED/i.test(e)){
+            const r=e.match(/Resets in ([^.,]+)/i);
+            console.log('(agy kena limit kuota'+(r?' — reset '+r[1]:'')+') coba lagi nanti.');
+          } else console.log('(agy error: '+e.slice(0,200)+')');
+          return}
+      }catch{}}
+      console.log('(agy tidak membalas — cek agy-daemon.log)');
     });")
   if [ -n "$NEW" ]; then
     printf '%s' "$NEW" > "$SESSION_FILE"
